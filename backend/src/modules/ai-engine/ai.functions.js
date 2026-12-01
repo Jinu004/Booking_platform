@@ -37,11 +37,11 @@ function getFunctionDefinitions(industry, options = {}) {
       },
       {
         name: 'start_appointment_booking',
-        description: 'Starts booking an appointment by time. Call this whenever the patient wants to book, even when they only mention a symptom. Pass doctor_name only if the patient named a doctor, and preferred_text only if the patient already said a day or time (for example "Saturday 5 pm"), copied exactly as they wrote it. The tool asks the patient everything else itself.',
+        description: 'Starts booking an appointment by time. Call this whenever the patient wants to book, even when they only mention a symptom. Pass doctor_name only if the patient wrote that doctor\'s name in their latest message; never reuse a doctor from earlier messages or from your own replies. Pass preferred_text only if the patient already said a day or time (for example "Saturday 5 pm"), copied exactly as they wrote it. The tool asks the patient everything else itself.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            doctor_name: { type: 'STRING', description: 'Name of the doctor, only if the patient named one' },
+            doctor_name: { type: 'STRING', description: 'Name of the doctor, only if the patient wrote that doctor\'s name in their latest message; never reuse a doctor from earlier messages or from your own replies' },
             preferred_text: { type: 'STRING', description: 'The day and time the patient wrote, exactly as written, only if they gave one' }
           },
           required: []

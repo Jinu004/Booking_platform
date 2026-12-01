@@ -272,6 +272,87 @@ function pickDoctorFromText(doctors, typed) {
 }
 
 // ---------------------------------------------------------------------------
+// Doctor names written by the patient, and the doctor name the AI passes to start_appointment_booking.
+// Both sides are normalized the same way: lower case, a leading "dr" dropped, dots and punctuation turned into spaces, spaces collapsed.
+// Matching is by whole words (so "raj" never matches "rajesh") and needs at least 3 letters.
+// ---------------------------------------------------------------------------
+
+const MIN_NAME_LETTERS = 3;
+const letterCount = (s) => (String(s).match(/[\p{L}\p{N}]/gu) || []).length;
+
+// A doctor name as a plain key: "Dr. Hari Krishnan" -> "hari krishnan". Apostrophes stay ("d'souza").
+function doctorKey(name) {
+  return String(name || '')
+    .toLowerCase().replace(/[’‘]/g, '\'')
+    .replace(/^\s*dr(?:\.\s*|\s+|$)/, '')
+    .replace(/[^\p{L}\p{N}\s']/gu, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+// A patient text for matching: like doctorKey but commas and semicolons are kept, so the refusal logic can still split on them
+function softText(text) {
+  return String(text || '')
+    .toLowerCase().replace(/[’‘]/g, '\'')
+    .replace(/[^\p{L}\p{N}\s',;]/gu, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// True when the soft text contains the key as whole words at least once without a refusal ("not Dr X", "no X", "dont want X") before it
+function mentionsKey(soft, key) {
+  const re = new RegExp(`(^|[\\s,;])(${key.split(' ').map(escapeRegex).join('\\s+')})(?=$|[\\s,;])`, 'g');
+  let m;
+  while ((m = re.exec(soft)) !== null) {
+    const at = m.index + m[1].length;
+    const segment = soft.slice(0, at).split(/[,;]|\bbut\b|\binstead\b|\band\b/).pop();
+    if (!/\b(dont|don't|do not|not|no|never)\b/.test(segment)) return true;
+  }
+  return false;
+}
+
+/**
+ * ALL doctors whose name the patient wrote in any of the texts (whole words, at least 3 letters, a refused doctor does not count).
+ * Not resolved to one doctor here: the caller decides what several hits mean.
+ */
+function doctorsNamedIn(doctors, texts) {
+  const softs = (texts || []).map(softText).filter(Boolean);
+  if (!softs.length) return [];
+  return (doctors || []).filter((d) => {
+    const key = doctorKey(d.name);
+    return key && letterCount(key) >= MIN_NAME_LETTERS && softs.some((soft) => mentionsKey(soft, key));
+  });
+}
+
+// When one named doctor's name sits inside another named doctor's name ("Ajesh" inside "Ajesh Kumar"), the longer name is the one written
+function mostSpecific(named) {
+  return named.filter((a) => {
+    const ka = doctorKey(a.name);
+    return !named.some((b) => b !== a && ` ${doctorKey(b.name)} `.includes(` ${ka} `) && doctorKey(b.name) !== ka);
+  });
+}
+
+/**
+ * The doctor a name from the AI points at: { doctor, reason }. reason is 'ok', 'no_match' (nothing, or fewer than 3 letters) or 'ambiguous'.
+ * An exact normalized match wins; otherwise every word of the given name must be a whole word of the doctor's name, and exactly ONE doctor
+ * may qualify. A missing "Dr" or a missing dot does not matter.
+ */
+function resolveDoctorName(doctors, suppliedName) {
+  const wanted = doctorKey(suppliedName);
+  if (!wanted || letterCount(wanted) < MIN_NAME_LETTERS) return { doctor: null, reason: 'no_match' };
+  const exact = (doctors || []).filter((d) => doctorKey(d.name) === wanted);
+  if (exact.length === 1) return { doctor: exact[0], reason: 'ok' };
+  if (exact.length > 1) return { doctor: null, reason: 'ambiguous' };
+  const words = wanted.split(' ');
+  const partial = (doctors || []).filter((d) => {
+    const have = ` ${doctorKey(d.name)} `;
+    return words.every((w) => have.includes(` ${w} `));
+  });
+  if (partial.length === 1) return { doctor: partial[0], reason: 'ok' };
+  return { doctor: null, reason: partial.length > 1 ? 'ambiguous' : 'no_match' };
+}
+
+// ---------------------------------------------------------------------------
 // The state machine. deps are injected so the whole flow can be tested without a database or WhatsApp.
 //   deps.now() -> Date
 //   deps.state.get/set/clear(tenantId, phone)            (conversation.flow.js shapes)
@@ -281,6 +362,8 @@ function pickDoctorFromText(doctors, typed) {
 //   deps.clinic.createAppointment(tenantId, doctorId, input) -> booking row with .confirmation
 //   deps.db.listPatients(tenantId, customerId) -> [{ id, name }]
 //   deps.db.hasSameDayBooking(tenantId, doctorId, dateStr, patientId) -> boolean
+//   deps.db.recentPatientTexts(conversationId) -> [string, ...] (the patient's own messages of the last 30 minutes, newest first)
+//   deps.log.info / deps.log.warn
 // Step functions return "specs" ({ type: 'text' | 'buttons' | 'list', ... }) that deliver() sends; startFromTool turns them into
 // the tool answer instead.
 // ---------------------------------------------------------------------------
@@ -420,15 +503,47 @@ function createFlow(deps) {
     return showNearest(ctx, doctor, date, times);
   };
 
-  const startBooking = async (ctx, { doctorName, preferredText } = {}) => {
+  // One log line per decision about the doctor name the AI passed (doctor id only: no names, no patient text, no phone numbers)
+  const logDoctorDecision = (ctx, supplied, doctor, result) => {
+    try {
+      if (deps.log && deps.log.info) {
+        deps.log.info(`APT_FLOW doctor_arg supplied=${supplied ? 'yes' : 'no'} resolved=${doctor ? doctor.id : 'none'} result=${result} tenant=${ctx.tenant.id}`);
+      }
+    } catch (_) { /* a logging problem never matters here */ }
+  };
+
+  // The doctor the AI's doctor_name stands for, or null (then the patient is asked). With several doctors the name is used ONLY when the
+  // patient wrote that doctor's name themselves in the last 30 minutes (their own messages, never the bot's or staff's) or in this
+  // message, and exactly one doctor is named and it is the doctor the AI's name resolves to.
+  const acceptedAiDoctor = async (ctx, doctors, suppliedName, conversationId, latestMessage) => {
+    const supplied = !!(suppliedName && String(suppliedName).trim());
+    if (!supplied) { logDoctorDecision(ctx, false, null, 'not_supplied'); return null; }
+    const resolved = resolveDoctorName(doctors, suppliedName);
+    if (!resolved.doctor) { logDoctorDecision(ctx, true, null, resolved.reason); return null; }
+    let texts = [];
+    try {
+      if (conversationId) {
+        const rows = await deps.db.recentPatientTexts(conversationId);
+        texts = Array.isArray(rows) ? rows : [];
+      }
+    } catch (_) {
+      logDoctorDecision(ctx, true, resolved.doctor, 'db_error');
+      return null;
+    }
+    const named = mostSpecific(doctorsNamedIn(doctors, [...texts, latestMessage]));
+    if (named.length > 1) { logDoctorDecision(ctx, true, resolved.doctor, 'ambiguous'); return null; }
+    if (named.length === 0 || named[0].id !== resolved.doctor.id) { logDoctorDecision(ctx, true, resolved.doctor, 'not_named_recently'); return null; }
+    logDoctorDecision(ctx, true, resolved.doctor, 'accepted');
+    return resolved.doctor;
+  };
+
+  // fromAi: the call comes from the start_appointment_booking tool (so a missing doctor_name is also logged)
+  const startBooking = async (ctx, { doctorName, preferredText, conversationId, latestMessage, fromAi = false } = {}) => {
     const doctors = await deps.clinic.listDoctors(ctx.tenant.id);
     if (doctors.length === 0) return [text('Sorry, no doctors are available for booking right now. Please call the clinic.')];
     let doctor = null;
     if (doctors.length === 1) doctor = doctors[0];
-    else if (doctorName) {
-      const wanted = String(doctorName).toLowerCase();
-      doctor = doctors.find((d) => d.name.toLowerCase().includes(wanted) || wanted.includes(d.name.toLowerCase())) || null;
-    }
+    else if (doctorName || fromAi) doctor = await acceptedAiDoctor(ctx, doctors, doctorName, conversationId, latestMessage);
     if (!doctor) {
       await save(ctx, 'apt_doctor');
       return [doctorListSpec(doctors)];
@@ -689,7 +804,13 @@ function realDeps() {
       hasSameDayBooking: async (tenantId, doctorId, dateStr, patientId) => (await pool.query(
         `SELECT 1 FROM bookings WHERE tenant_id = $1 AND doctor_id = $2 AND booking_date = $3 AND patient_id = $4
          AND status NOT IN ('cancelled', 'noshow', 'completed') LIMIT 1`, [tenantId, doctorId, dateStr, patientId]
-      )).rows.length > 0
+      )).rows.length > 0,
+      // The patient's OWN messages of the last 30 minutes (role 'user' only, never the bot's or staff's), newest first, as plain texts.
+      // A tapped doctor is stored as its title, so a tap counts too.
+      recentPatientTexts: async (conversationId) => (await pool.query(
+        `SELECT created_at, type, content FROM messages WHERE conversation_id = $1 AND role = 'user' AND created_at >= now() - interval '30 minutes' ORDER BY created_at DESC LIMIT 20`,
+        [conversationId]
+      )).rows.map((row) => String(row.content || ''))
     },
     log: logger
   };
@@ -813,7 +934,14 @@ async function startFromTool(ctx, args = {}) {
     const phone = ctx.customer?.phone;
     if (!phone) return 'DIRECT:Sorry, I could not start the booking. Please try again.';
     const flowCtx = { tenant: ctx.tenant, conversation: ctx.conversation, customer: ctx.customer, phone, source: 'meta' };
-    const specs = await getFlow().startBooking(flowCtx, { doctorName: args.doctor_name, preferredText: args.preferred_text });
+    // conversation id and the latest patient text go down so the AI's doctor_name can be checked against what the patient wrote recently
+    const specs = await getFlow().startBooking(flowCtx, {
+      doctorName: args.doctor_name,
+      preferredText: args.preferred_text,
+      conversationId: ctx.conversation && ctx.conversation.id,
+      latestMessage: ctx.latestMessage,
+      fromAi: true
+    });
     const spec = specs[0] || { type: 'text', body: 'Sorry, I could not start the booking. Please try again.' };
     if (spec.type === 'buttons') {
       await adapter.sendButtons(phone, spec.body, spec.buttons);
@@ -836,6 +964,7 @@ module.exports = {
   buildConfirmationText, buildDoctorLabel, formatConfirmDate, formatShortDate, weekdayName, MESSAGES,
   pickNearestSlots, resolveTarget, formatTimeLabel, formatDateLabel, bookableSlots, buildTimeButtons, buildDayButtons, buildMenuButtons,
   cleanPatientName, istNowParts, addDaysStr, toMinutes, isExitText, normaliseExitText, pickDoctorFromText, APT_ID_RE,
+  doctorKey, doctorsNamedIn, mostSpecific, resolveDoctorName,
   // the state machine (injectable) and the real wiring
   createFlow, handleIncoming, startFromTool
 };

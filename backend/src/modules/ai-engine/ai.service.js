@@ -76,6 +76,9 @@ function maskOtherNumbers(text, ownNumbers) {
 
 const HISTORY_ERROR_PHRASES = ['having trouble', 'could not process', 'try again'];
 
+// The doctor_name of two tools is written into the tool-call log line (see where the tool is called); helpers in utils/toolLog.js
+const { DOCTOR_NAME_LOG_TOOLS, doctorNameForLog } = require('../../utils/toolLog');
+
 /**
  * Picks the messages the model sees as earlier conversation (the newest message is not part of it: the caller sends it fresh).
  * `messages` is the already sliced history, oldest first. `hasBlock` is true with the CLINIC INFORMATION block;
@@ -470,7 +473,13 @@ async function processMessage(context) {
             }
             executedFunctions.set(name, null);
 
-            logger.info(`Gemini calling function: ${name}`, JSON.stringify(args))
+            // The log format prints only the message, so a second argument is dropped. For the two tools that take a doctor name the name
+            // goes into the message itself (nothing else: no patient text, no other argument, no phone numbers). Other tools log as before.
+            if (DOCTOR_NAME_LOG_TOOLS.includes(name)) {
+              logger.info(`Gemini calling function: ${name} doctor_name=${doctorNameForLog(args && args.doctor_name)}`)
+            } else {
+              logger.info(`Gemini calling function: ${name}`, JSON.stringify(args))
+            }
 
             toolHasRun = true
             if (!stateChangingTool && !isSafeToRepeatTool(name)) stateChangingTool = name
