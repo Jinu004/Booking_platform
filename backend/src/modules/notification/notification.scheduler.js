@@ -4,6 +4,7 @@ const { sendTemplateMessage } = require('../channel/whatsapp/whatsapp.adapter');
 const { runAsTenant } = require('../channel/whatsapp/senderContext');
 const logger = require('../../utils/logger');
 const { maskPhone } = require('../../utils/phone');
+const { formatReminderWhen } = require('./reminder.format');
 
 /**
  * Sends 24 hour appointment reminders
@@ -33,15 +34,11 @@ cron.schedule('0 8 * * *', async () => {
          )`
       );
 
+      let sent = 0;
+      let failed = 0;
       for (const booking of bookings.rows) {
         try {
-          // A time-based booking has no token number: say the time instead of "Token #null"
-          const clockText = (t) => { const [h, m] = String(t).split(':'); const hr = parseInt(h, 10); return `${hr > 12 ? hr - 12 : hr || 12}:${m} ${hr >= 12 ? 'PM' : 'AM'}` }
-          const appointmentTime = booking.token_number == null
-            ? (booking.slot_time ? `at ${clockText(booking.slot_time)}` : 'today')
-            : (booking.slot_time
-              ? `${booking.slot_time} session, Token #${booking.token_number}`
-              : `Token #${booking.token_number}`)
+          const appointmentTime = formatReminderWhen(booking)
           await runAsTenant(booking.tenant_id, () => sendTemplateMessage(booking.phone, 'appointment_reminder_v2_', 'en', [
             {
               type: 'body',
@@ -64,12 +61,14 @@ cron.schedule('0 8 * * *', async () => {
             ]
           )
           logger.info(`Appointment reminder sent to ${maskPhone(booking.phone)} for booking ${booking.id}`)
+          sent++
         } catch (err) {
+          failed++
           logger.error(`Appointment reminder failed for booking ${booking.id}:`, err.response?.data || err.message)
         }
       }
 
-      logger.info(`24hr reminders sent: ${bookings.rows.length}`);
+      logger.info(`24hr reminder job: selected ${bookings.rows.length}, sent ${sent}, failed ${failed}`);
     } catch (err) {
       logger.error(`24hr reminder job failed: ${err.message}`);
     }
