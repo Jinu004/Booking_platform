@@ -58,15 +58,32 @@ function dueTime(day, slot, bookingType) {
   return leadTime
 }
 
+// The IST date of a creation moment given as a Date or an ISO string ending in Z; null when missing or unreadable.
+// A string without Z is refused: it would be read in the process timezone.
+function createdIstDate(value) {
+  let ms = NaN
+  if (value instanceof Date) ms = value.getTime()
+  else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/.test(String(value || ''))) ms = Date.parse(value)
+  return Number.isNaN(ms) ? null : new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+// A real walk-in is booked on the spot. One entered on an earlier day (a staff phone booking) is reminded like any other.
+// When the creation day is unknown, no message is the safe choice.
+function isSpotWalkin(createdAtUtc, bookingDate) {
+  const created = createdIstDate(createdAtUtc)
+  return created === null || created === bookingDate
+}
+
 /**
- * @param {object} input - { booking_date: 'YYYY-MM-DD', slot_time, booking_type, source, status, arrived: boolean, now: Date }
+ * @param {object} input - { booking_date: 'YYYY-MM-DD', slot_time, booking_type, source, status, arrived: boolean, now: Date,
+ *                          createdAtUtc?: Date or ISO string ending in Z (only read for source 'walkin') }
  * @returns {{ action: 'send'|'wait'|'skip', reason: string, dueAtIst: string|null }}
  */
-function computeReminderDue({ booking_date, slot_time, booking_type, source, status, arrived, now }) {
+function computeReminderDue({ booking_date, slot_time, booking_type, source, status, arrived, now, createdAtUtc }) {
   const skip = (reason, due = null) => ({ action: 'skip', reason, dueAtIst: due === null ? null : formatWall(due) })
 
   if (!SENDABLE_STATUSES.includes(status)) return skip('status')
-  if (source === 'walkin') return skip('walkin')
+  if (source === 'walkin' && isSpotWalkin(createdAtUtc, booking_date)) return skip('walkin')
   if (arrived) return skip('arrived')
 
   const day = dayStart(booking_date)

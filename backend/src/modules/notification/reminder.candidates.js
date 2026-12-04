@@ -1,7 +1,7 @@
 // Which bookings could get a reminder now, and the decision for each. Read only: one SELECT, no writes, no locks, no sending.
 // The rows hold the patient's phone for internal use: never log or print it.
+// Importing this file loads no database or config: the phone check is required only when it is first used.
 const { computeReminderDue, istDates } = require('./reminder.due')
-const { classifyRecipient } = require('../campaign/campaign.service')
 
 // $1 = today, $2 = tomorrow (IST dates worked out in JavaScript; the database clock is not used).
 // "Can send" mirrors senderContext.js and whatsapp.meta.js: a valid phone number id, and the clinic's own token or
@@ -15,6 +15,8 @@ const CANDIDATES_SQL = `
          b.source,
          b.status,
          b.token_number,
+         -- timestamp without time zone holding UTC wall-clock (database timezone is UTC): marked Z so it is never read as local
+         to_char(b.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at_utc,
          (b.arrived_at IS NOT NULL OR EXISTS (
             SELECT 1 FROM clinic_tokens ct
             WHERE ct.booking_id = b.id AND ct.tenant_id = b.tenant_id AND ct.status IN ('arrived', 'in_progress')
@@ -46,12 +48,16 @@ async function findReminderCandidates(db, now) {
 }
 
 // Phone validity only: 'all' is passed so that classifyRecipient's consent step never excludes anyone
-const hasValidPhone = (phone) => classifyRecipient({ phone, marketingConsent: 'all' }).status === 'pending'
+// Required here, not at the top: campaign.service loads config/database when imported.
+const hasValidPhone = (phone) => {
+  const { classifyRecipient } = require('../campaign/campaign.service')
+  return classifyRecipient({ phone, marketingConsent: 'all' }).status === 'pending'
+}
 
 // Each candidate with its decision. A booking the rules already skip keeps that reason; otherwise a bad phone skips it.
 function decideReminders(candidates, now) {
   return candidates.map((candidate) => {
-    let decision = computeReminderDue({ ...candidate, now })
+    let decision = computeReminderDue({ ...candidate, createdAtUtc: candidate.created_at_utc, now })
     if (decision.action !== 'skip' && !hasValidPhone(candidate.phone)) {
       decision = { action: 'skip', reason: 'bad_phone', dueAtIst: decision.dueAtIst }
     }

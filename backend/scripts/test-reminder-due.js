@@ -85,6 +85,28 @@ expect('status is checked before walkin', decide(DAY, '13:30', { status: 'cancel
 expect('past date skips', decide('2026-12-11', '09:00'), 'skip', 'past_date')
 expect('unreadable booking date skips', decide(DAY, '13:30', { booking_date: '2026-13-40' }), 'skip', 'bad_date', null)
 
+// Walk-ins: skipped only when created on the same IST day as the visit
+const walkin = (nowUtc, createdAtUtc, over = {}) => computeReminderDue({
+  booking_date: '2026-12-05', slot_time: '15:30', booking_type: 'appointment', source: 'walkin', status: 'confirmed', arrived: false,
+  createdAtUtc, now: new Date(nowUtc), ...over
+})
+expect('walkin created the same IST day skips', walkin('2026-12-05T08:30:00Z', '2026-12-05T04:00:00Z'), 'skip', 'walkin', null)
+expect('walkin from an earlier day: 11:30 IST waits', walkin('2026-12-05T06:00:00Z', '2026-12-03T06:00:00Z'), 'wait', 'not_yet', '2026-12-05 13:30')
+expect('walkin from an earlier day: 14:00 IST sends', walkin('2026-12-05T08:30:00Z', '2026-12-03T06:00:00Z'), 'send', 'due', '2026-12-05 13:30')
+expect('created 00:30 IST on the day (previous UTC day) skips', walkin('2026-12-05T08:30:00Z', '2026-12-04T19:00:00Z'), 'skip', 'walkin')
+expect('created 22:30 IST the evening before follows the rules', walkin('2026-12-05T08:30:00Z', '2026-12-04T17:00:00Z'), 'send', 'due')
+expect('created exactly at IST midnight counts as the visit day', walkin('2026-12-05T08:30:00Z', '2026-12-04T18:30:00Z'), 'skip', 'walkin')
+expect('a Date object works too', walkin('2026-12-05T08:30:00Z', new Date('2026-12-03T06:00:00Z')), 'send', 'due')
+for (const [label, value] of [['missing', undefined], ['null', null], ['garbage', 'yesterday'], ['without Z', '2026-12-03T06:00:00'], ['impossible', '2026-13-40T06:00:00Z'], ['an invalid Date', new Date('nope')]]) {
+  expect(`walkin with created_at ${label} skips`, walkin('2026-12-05T08:30:00Z', value), 'skip', 'walkin')
+}
+for (const source of ['whatsapp', 'dashboard']) {
+  expect(`${source} created the same day is not skipped for that`, walkin('2026-12-05T08:30:00Z', '2026-12-05T04:00:00Z', { source }), 'send', 'due')
+}
+expect('cancelled earlier-day walkin still skips on status', walkin('2026-12-05T08:30:00Z', '2026-12-03T06:00:00Z', { status: 'cancelled' }), 'skip', 'status')
+expect('arrived earlier-day walkin skips as arrived', walkin('2026-12-05T08:30:00Z', '2026-12-03T06:00:00Z', { arrived: true }), 'skip', 'arrived')
+expect('walkin is checked before arrived', walkin('2026-12-05T08:30:00Z', '2026-12-05T04:00:00Z', { arrived: true }), 'skip', 'walkin')
+
 // No time
 const none = { slot_time: null }
 expect('no time at 12:00 sends', decide(DAY, '12:00', none), 'send', 'due', `${DAY} 08:00`)
