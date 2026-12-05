@@ -39,6 +39,10 @@ const CANDIDATES_SQL = `
     AND NOT EXISTS (
       SELECT 1 FROM notifications n
       WHERE n.booking_id = b.id AND n.type = 'reminder_24h' AND n.status = 'sent'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM notifications r
+      WHERE r.booking_id = b.id AND r.type = 'reminder'
     )`
 
 async function findReminderCandidates(db, now) {

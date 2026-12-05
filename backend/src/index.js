@@ -187,6 +187,7 @@ const { startRetryCron }  = require('./cron/retry.cron');
 const { startSendFailuresCleanupCron } = require('./cron/sendFailures.cron');
 const { startCampaignCron } = require('./cron/campaign.cron');
 const { startWaAppReminderCron } = require('./cron/waAppReminder.cron');
+const { startReminderJob } = require('./modules/notification/reminder.job');
 const { broadcastToTenant } = require('./modules/hitl/hitl.service');
 
 setTimeout(() => {
@@ -202,6 +203,7 @@ setTimeout(() => {
   startSendFailuresCleanupCron();
   startCampaignCron();
   startWaAppReminderCron();
+  startReminderJob();
 }, 5000);
 app.listen(PORT, '127.0.0.1', () => {
   logger.info(`Server running on port ${PORT}`);
