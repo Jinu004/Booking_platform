@@ -2,7 +2,7 @@
 // The message is the one the 08:00 job in notification.scheduler.js sends. Importing this file loads no database, logger
 // or sender: the real defaults are required only when used. Nothing here logs or returns a phone, name, id or message text.
 const { formatReminderWhen } = require('./reminder.format')
-const { slotMinutes } = require('./reminder.due')
+const { slotMinutes, computeReminderDue } = require('./reminder.due')
 
 const TEMPLATE_NAME = 'appointment_reminder_v2_'
 const TEMPLATE_LANGUAGE = 'en'
@@ -13,6 +13,10 @@ const RECHECK_SQL = `
          b.slot_time,
          b.token_number,
          b.status,
+         b.booking_type,
+         b.source,
+         -- UTC wall-clock marked Z, as in reminder.candidates.js
+         to_char(b.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at_utc,
          (b.arrived_at IS NOT NULL OR EXISTS (
             SELECT 1 FROM clinic_tokens ct
             WHERE ct.booking_id = b.id AND ct.tenant_id = b.tenant_id AND ct.status IN ('arrived', 'in_progress')
@@ -80,7 +84,6 @@ function buildComponents(booking, when) {
 
 // Why nothing left the server, as a short tag (the error text itself is never kept)
 function notSentTag(err) {
-  if (err?.code === 'NO_TENANT_TOKEN') return 'no_token'
   const message = String(err?.message || '')
   if (/sender context|Phone Number ID/i.test(message)) return 'no_phone_id'
   if (err?.name === 'TypeError' && /replace/.test(message)) return 'no_phone'
@@ -92,10 +95,19 @@ function notSentTag(err) {
  * @returns {{ result: 'released'|'failed'|'unknown', code: string, pause: { scope: string, minutes: number }|null }}
  */
 function classifySendError(err, rules = require('./reminder.job')) {
+  // No token: nothing was sent and the cause is usually temporary, so the booking is freed and the clinic paused
+  if (err?.code === 'NO_TENANT_TOKEN' || err?.name === 'NO_TENANT_TOKEN') {
+    return { result: 'released', code: 'no_token', pause: { scope: 'tenant', minutes: rules.TENANT_PAUSE_MINUTES } }
+  }
   if (err?.response) {
     const metaCode = err.response.data?.error?.code
-    // An answer with no Meta code (for example a gateway page) is recorded by its HTTP status
-    const code = /^\d{1,9}$/.test(String(metaCode)) ? String(metaCode) : `http_${Number(err.response.status) || 'none'}`
+    // An answer with no Meta code (for example a gateway page) is recorded by its HTTP status. From 500 up the message may
+    // still have been processed.
+    if (!/^\d{1,9}$/.test(String(metaCode))) {
+      const status = Number(err.response.status) || 0
+      return { result: status >= 500 ? 'unknown' : 'failed', code: `http_${status || 'none'}`, pause: null }
+    }
+    const code = String(metaCode)
     if (rules.GLOBAL_PAUSE_CODES.map(String).includes(code)) {
       return { result: 'released', code, pause: { scope: 'global', minutes: rules.GLOBAL_PAUSE_MINUTES } }
     }
@@ -110,8 +122,8 @@ function classifySendError(err, rules = require('./reminder.job')) {
 }
 
 /**
- * @param {object} options - { db, candidate (a decided row from decideReminders), now?, logger?, claim?, runAsTenant?,
- *                            sendTemplateMessage?, extractWamid?, isValidPhone? }
+ * @param {object} options - { db, candidate (a decided row from decideReminders), now?, clock? (ms, read just before sending),
+ *                            logger?, claim?, runAsTenant?, sendTemplateMessage?, extractWamid?, isValidPhone? }
  * @returns {Promise<{ result: 'sent'|'failed'|'unknown'|'released'|'skipped', code: string|null, pause?: object }>}
  */
 async function sendOneReminder(options) {
@@ -167,6 +179,13 @@ async function sendOneReminder(options) {
     components = buildComponents(fresh, when)
     runAsTenant = options.runAsTenant || require('../channel/whatsapp/senderContext').runAsTenant
     sendTemplateMessage = options.sendTemplateMessage || require('../channel/whatsapp/whatsapp.adapter').sendTemplateMessage
+    // The decision was made when the tick started: the time rules are applied again to the fresh row, as of now
+    const timing = computeReminderDue({
+      ...fresh,
+      createdAtUtc: fresh.created_at_utc,
+      now: new Date((options.clock || Date.now)())
+    })
+    if (timing.action !== 'send') return await release(`timing_${timing.reason}`)
   } catch (_) {
     return release('recheck_error')
   }

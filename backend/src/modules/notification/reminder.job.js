@@ -96,7 +96,7 @@ async function sendTick(options, db, now, logger, startedAt) {
       if (outOfTime()) break
     }
     processed++
-    const outcome = await sendOne({ db, candidate, now, logger })
+    const outcome = await sendOne({ db, candidate, now, clock, logger })
     counts[outcome.result]++
     if (outcome.result === 'failed' || outcome.result === 'unknown' || outcome.pause) {
       logger.info(`${LABELS.send}: failed code=${shortTag(outcome.code)} result=${shortTag(outcome.result)}`)

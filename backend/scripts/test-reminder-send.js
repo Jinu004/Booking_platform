@@ -41,6 +41,7 @@ const candidate = (over = {}) => ({
 })
 const freshRow = (over = {}) => ({
   booking_date: '2026-12-05', slot_time: '15:30', token_number: null, status: 'confirmed', arrived: false, already_reminded: false,
+  booking_type: 'appointment', source: 'whatsapp', created_at_utc: '2026-12-03T06:00:00Z',
   phone: FAKE.phone, clinic_name: FAKE.clinic, tenant_status: 'active', can_send: true, ...over
 })
 
@@ -61,6 +62,7 @@ function world(over = {}) {
   const options = {
     candidate: candidate(),
     now: NOW,
+    clock: () => NOW.getTime(),
     logger: logTo(lines),
     db: { query: async () => { calls.push('recheck'); return { rows: [freshRow()] } } },
     claim: {
@@ -186,8 +188,9 @@ async function main() {
     }
   })
   await run('message is what the 08:00 job would send for the same booking', async () => {
-    for (const over of [{}, { slot_time: '09:00:00', token_number: 3 }, { slot_time: null, token_number: 7 }, { slot_time: null }]) {
-      const w = world({ candidate: candidate(over), db: recheck(freshRow(over)) })
+    for (const [over, time] of [[{}, '14:00'], [{ slot_time: '09:00:00', token_number: 3 }, '08:00'], [{ slot_time: null, token_number: 7 }, '14:00'], [{ slot_time: null }, '14:00']]) {
+      const at = Date.parse(`2026-12-05T${time}:00+05:30`)
+      const w = world({ candidate: candidate(over), db: recheck(freshRow(over)), clock: () => at })
       await send.sendOneReminder(w.options)
       // The old job formats its b.* row, where node-postgres gives the DATE column as local midnight
       const oldRow = { booking_date: new Date(2026, 11, 5), slot_time: freshRow(over).slot_time, token_number: freshRow(over).token_number }
@@ -195,6 +198,29 @@ async function main() {
         { type: 'body', parameters: [{ type: 'text', text: FAKE.clinic }, { type: 'text', text: formatReminderWhen(oldRow, NOW) }] }
       ]])
     }
+  })
+  await run('timing is checked again with the current time: released, not sent', async () => {
+    const at = (time) => () => Date.parse(`2026-12-05T${time}+05:30`)
+    for (const [over, time, code] of [
+      [{ slot_time: '22:00' }, '21:00:00', 'timing_quiet_hours'],
+      [{}, '15:00:01', 'timing_too_close_or_past'],
+      [{}, '13:29:59', 'timing_not_yet'],
+      [{ slot_time: null }, '18:00:01', 'timing_no_time_too_late'],
+      [{ source: 'walkin', created_at_utc: '2026-12-05T04:00:00Z' }, '14:00:00', 'timing_walkin'],
+      [{ source: 'walkin', created_at_utc: null }, '14:00:00', 'timing_walkin']
+    ]) {
+      const w = world({ candidate: candidate(over), db: recheck(freshRow(over)), clock: at(time) })
+      assert.deepStrictEqual(await send.sendOneReminder(w.options), { result: 'released', code })
+      assert.deepStrictEqual(w.calls, ['claim', 'release'])
+    }
+    const earlier = world({ db: recheck(freshRow({ source: 'walkin' })), clock: at('15:00:00') })
+    assert.strictEqual((await send.sendOneReminder(earlier.options)).result, 'sent')
+  })
+  await run('the re-check reads what the timing rules need', async () => {
+    let text
+    const w = world({ db: { query: async (sql) => { text = sql; return { rows: [freshRow()] } } } })
+    await send.sendOneReminder(w.options)
+    for (const wanted of [/b\.booking_type/, /b\.source/, /to_char\(b\.created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"'\) AS created_at_utc/]) assert.match(text, wanted)
   })
   await run('mark sent fails after a send: one send, no release, one log line', async () => {
     for (const markReminderSent of [async () => false, async () => { throw new Error('db down') }]) {
@@ -211,7 +237,15 @@ async function main() {
   const classified = (err) => send.classifySendError(err)
   await run('131049, 131026 and an unknown Meta code are failed, no pause', () => {
     for (const code of [131049, 131026, 999999]) assert.deepStrictEqual(classified(metaError(code)), { result: 'failed', code: String(code), pause: null })
-    assert.deepStrictEqual(classified(metaError(undefined, 504)), { result: 'failed', code: 'http_504', pause: null })
+  })
+  await run('an answer without a Meta code: 500 and up unknown, below 500 failed', () => {
+    for (const status of [500, 502, 504]) assert.deepStrictEqual(classified(metaError(undefined, status)), { result: 'unknown', code: `http_${status}`, pause: null })
+    for (const status of [400, 404, 499]) assert.deepStrictEqual(classified(metaError(undefined, status)), { result: 'failed', code: `http_${status}`, pause: null })
+  })
+  await run('missing token: released with a tenant pause of 60, by code or by name', () => {
+    const wanted = { result: 'released', code: 'no_token', pause: { scope: 'tenant', minutes: 60 } }
+    assert.deepStrictEqual(classified(Object.assign(new Error('x'), { code: 'NO_TENANT_TOKEN' })), wanted)
+    assert.deepStrictEqual(classified(Object.assign(new Error('x'), { name: 'NO_TENANT_TOKEN' })), wanted)
   })
   await run('130429, 131048, 131031, 190: released with a global pause of 30', () => {
     for (const code of [130429, 131048, 131031, 190]) {
@@ -226,7 +260,6 @@ async function main() {
     assert.deepStrictEqual(classified(err), { result: 'unknown', code: 'timeout_or_network', pause: null })
   })
   const notSent = [
-    [Object.assign(new Error('No WhatsApp token for this clinic - message not sent'), { name: 'NO_TENANT_TOKEN', code: 'NO_TENANT_TOKEN' }), 'not_sent_no_token'],
     [new Error('No WhatsApp Phone Number ID set for this clinic - message not sent'), 'not_sent_no_phone_id'],
     [new Error('No WhatsApp sender context - message not sent'), 'not_sent_no_phone_id'],
     [new TypeError("Cannot read properties of null (reading 'replace')"), 'not_sent_no_phone'],
@@ -236,7 +269,9 @@ async function main() {
     for (const [err, code] of notSent) assert.deepStrictEqual(classified(err), { result: 'failed', code, pause: null })
   })
   await run('each failure records only a short code, once, with one send', async () => {
+    const noToken = Object.assign(new Error(`secret ${FAKE.phone}`), { name: 'NO_TENANT_TOKEN', code: 'NO_TENANT_TOKEN' })
     const cases = [[metaError(131049), 'failed'], [metaError(190), 'release'], [metaError(132001), 'release'],
+      [noToken, 'release'], [metaError(undefined, 502), 'unknown'], [metaError(undefined, 404), 'failed'],
       [Object.assign(new Error(`secret ${FAKE.phone}`), { isAxiosError: true }), 'unknown'], ...notSent.map(([err]) => [err, 'failed'])]
     for (const [err, step] of cases) {
       let attempts = 0
@@ -280,13 +315,16 @@ async function main() {
   })
 
   // ---- the job ----
-  await run('defaults are off: send mode with the empty list and the flag false sends nothing', async () => {
+  await run('guard: never all tenants, and at most one test tenant', () => {
+    assert.strictEqual(job.REMINDER_SEND_ALL_TENANTS, false)
+    assert.ok(Array.isArray(job.REMINDER_TEST_TENANT_IDS) && job.REMINDER_TEST_TENANT_IDS.length <= 1)
+  })
+  await run('with the list and flag as set in the code, other clinics are sent nothing', async () => {
     const t = tick(two)
     delete t.options.sendAllTenants
     await runTick(t)
     assert.strictEqual(t.log.sent.length, 0)
     assert.strictEqual(summary(t), line(2, 0, 0, 0, 0, 0, 0, 0))
-    assert.deepStrictEqual([job.REMINDER_JOB_MODE, job.REMINDER_TEST_TENANT_IDS, job.REMINDER_SEND_ALL_TENANTS], ['log', [], false])
   })
   await run('log mode never sends, sweeps or pauses', async () => {
     const t = tick(two, { mode: 'log', sendOneReminder: refuse, sweepStaleClaims: refuse, setPause: refuse, isPaused: refuse })
@@ -367,7 +405,8 @@ async function main() {
   })
   await run('job with the real sendOneReminder and fake send: claim before send', async () => {
     const w = world()
-    const t = tick([candidate()])
+    // The job hands its clock to the sender for the timing re-check, so it must be a real moment here
+    const t = tick([candidate()], { clock: () => NOW.getTime() })
     t.options.sendOneReminder = (o) => send.sendOneReminder({ ...w.options, ...o, logger: w.options.logger, db: w.options.db })
     await runTick(t)
     assert.deepStrictEqual(w.calls, ['claim', 'recheck', 'runAsTenant', 'send', 'sent'])

@@ -52,6 +52,8 @@ function harness(over = {}) {
     everyLine.push(args[0])
   }
   const options = {
+    // Said here, so these tests do not depend on the mode the job is switched to
+    mode: 'log',
     logger: { info: write('info'), warn: write('warn'), error: write('error') },
     isRedisReady: () => true,
     db: { query: refuse },
@@ -147,7 +149,7 @@ async function main() {
     assert.deepStrictEqual(h.lines, ['info Reminder job: mode not supported, doing nothing'])
     assert.strictEqual(h.finds.length, 0)
     assert.deepStrictEqual(h.locks, [])
-    assert.strictEqual(job.REMINDER_JOB_MODE, 'log')
+    assert.ok(['log', 'send'].includes(job.REMINDER_JOB_MODE))
   })
   await run('real candidates code and default lock: the only query is one SELECT with both exclusions', async () => {
     const queries = []
@@ -187,11 +189,12 @@ async function main() {
       for (const value of Object.values(FAKE)) assert.ok(!line.includes(value), 'test value in a log line')
     }
   })
+  await run('guard: never all tenants, and at most one test tenant', () => {
+    assert.strictEqual(job.REMINDER_SEND_ALL_TENANTS, false)
+    assert.ok(Array.isArray(job.REMINDER_TEST_TENANT_IDS) && job.REMINDER_TEST_TENANT_IDS.length <= 1)
+  })
   await run('log mode called no claim, mark, release, sweep or send function', () => {
     assert.deepStrictEqual(forbidden, [])
-    assert.strictEqual(job.REMINDER_JOB_MODE, 'log')
-    assert.deepStrictEqual(job.REMINDER_TEST_TENANT_IDS, [])
-    assert.strictEqual(job.REMINDER_SEND_ALL_TENANTS, false)
     const source = fs.readFileSync(require.resolve('../src/modules/notification/reminder.job'), 'utf8')
     assert.ok(!/require\([^)]*(whatsapp|notification\.scheduler)/.test(source))
   })
