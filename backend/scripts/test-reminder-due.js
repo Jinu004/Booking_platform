@@ -48,8 +48,11 @@ for (const type of ['normal', 'appointment', 'procedure']) {
 }
 due("'09:00:00' behaves like '09:00'", dueOf('09:00:00'), dueOf('09:00'))
 due("token '11:00:00' behaves like '11:00'", dueOf('11:00:00', 'normal'), dueOf('11:00', 'normal'))
-due('garbage time behaves like no time', dueOf('soonish'), `${DAY} 08:00`)
-due('out-of-range time behaves like no time', dueOf('25:00'), `${DAY} 08:00`)
+for (const [label, value] of [['garbage', 'soonish'], ['out-of-range', '25:00'], ['half', '9']]) {
+  expect(`${label} time is skipped as bad_time`, decide(DAY, '12:00', { slot_time: value }), 'skip', 'bad_time', null)
+}
+expect('a blank time still means no time', decide(DAY, '12:00', { slot_time: '   ' }), 'send', 'due', `${DAY} 08:00`)
+expect('status is checked before bad_time', decide(DAY, '12:00', { status: 'cancelled', slot_time: 'soonish' }), 'skip', 'status')
 
 // Late bookings
 expect('slot 15:00 at 14:20 sends', decide(DAY, '14:20'), 'send', 'due', `${DAY} 13:00`)

@@ -90,6 +90,8 @@ function computeReminderDue({ booking_date, slot_time, booking_type, source, sta
   if (day === null) return skip('bad_date')
 
   const slot = slotMinutes(slot_time)
+  // A time that is there but cannot be read is not the same as no time: nothing is sent
+  if (slot === null && String(slot_time ?? '').trim() !== '') return skip('bad_time')
   const due = dueTime(day, slot, booking_type)
   const dueAtIst = formatWall(due)
   const wall = toIstWall(now)

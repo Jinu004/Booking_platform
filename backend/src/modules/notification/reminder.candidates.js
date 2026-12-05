@@ -9,6 +9,7 @@ const { computeReminderDue, istDates } = require('./reminder.due')
 const CANDIDATES_SQL = `
   SELECT b.id AS booking_id,
          b.tenant_id,
+         b.customer_id,
          to_char(b.booking_date, 'YYYY-MM-DD') AS booking_date,
          b.slot_time,
          b.booking_type,

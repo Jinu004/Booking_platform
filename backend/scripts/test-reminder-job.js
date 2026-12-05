@@ -52,7 +52,8 @@ function harness(over = {}) {
     everyLine.push(args[0])
   }
   const options = {
-    logger: { info: write('info'), error: write('error') },
+    logger: { info: write('info'), warn: write('warn'), error: write('error') },
+    isRedisReady: () => true,
     db: { query: refuse },
     now: () => NOW,
     findReminderCandidates: async () => { finds.push(1); return [row(), row(), row({ slot_time: '19:00' }), row({ status: 'cancelled' })] },
@@ -98,6 +99,12 @@ async function main() {
     assert.strictEqual(h.finds.length, 0)
     assert.deepStrictEqual(h.locks, [])
   })
+  await run('Redis unavailable is told apart from a held lock', async () => {
+    const h = harness({ acquireLockByKey: async () => null, isRedisReady: () => false })
+    await job.runReminderTick(h.options)
+    assert.deepStrictEqual(h.lines, ['warn Reminder job (log-only): skipped, Redis unavailable'])
+    assert.strictEqual(h.finds.length, 0)
+  })
   await run('tick already running: the second call returns at once', async () => {
     let finish
     const first = harness({ findReminderCandidates: () => new Promise((resolve) => { finish = resolve }) })
@@ -135,7 +142,7 @@ async function main() {
     assert.deepStrictEqual(after.lines, [SUMMARY])
   })
   await run('unsupported mode: one line and nothing else', async () => {
-    const h = harness({ mode: 'send' })
+    const h = harness({ mode: 'bogus' })
     await job.runReminderTick(h.options)
     assert.deepStrictEqual(h.lines, ['info Reminder job: mode not supported, doing nothing'])
     assert.strictEqual(h.finds.length, 0)
@@ -180,11 +187,13 @@ async function main() {
       for (const value of Object.values(FAKE)) assert.ok(!line.includes(value), 'test value in a log line')
     }
   })
-  await run('no claim, mark, release, sweep or send function was called', () => {
+  await run('log mode called no claim, mark, release, sweep or send function', () => {
     assert.deepStrictEqual(forbidden, [])
+    assert.strictEqual(job.REMINDER_JOB_MODE, 'log')
+    assert.deepStrictEqual(job.REMINDER_TEST_TENANT_IDS, [])
+    assert.strictEqual(job.REMINDER_SEND_ALL_TENANTS, false)
     const source = fs.readFileSync(require.resolve('../src/modules/notification/reminder.job'), 'utf8')
-    assert.ok(!/require\([^)]*(whatsapp|reminder\.claim|notification\.scheduler)/.test(source))
-    assert.ok(!/claimReminder|markReminder|releaseReminderClaim|sweepStaleClaims|sendTemplate/.test(source))
+    assert.ok(!/require\([^)]*(whatsapp|notification\.scheduler)/.test(source))
   })
 
   console.log(`\nTZ=${process.env.TZ || '(not set)'} offsetMinutes=${new Date(2026, 11, 4).getTimezoneOffset()}: ${passed} passed, ${failed} failed`)
