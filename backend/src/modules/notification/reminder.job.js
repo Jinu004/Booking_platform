@@ -1,7 +1,7 @@
 // Every 5 minutes: find reminder candidates and decide.
 //   mode 'log':  log the counts. Nothing is written or sent: the only database access is the candidates SELECT.
 //   mode 'send' (current): send the due ones for eligible clinics through reminder.send.js (claim first).
-// The 08:00 job in notification.scheduler.js still does the sending.
+// The old 08:00 job in notification.scheduler.js is no longer scheduled: this job does all the reminder sending.
 // Importing this file loads no database, Redis, logger or sender: the real defaults are required when first used.
 // Logger calls take ONE string (the logger drops a second argument).
 const candidates = require('./reminder.candidates')
@@ -9,7 +9,7 @@ const candidates = require('./reminder.candidates')
 // ---- Switches and limits -------------------------------------------------------------------------------------------
 const REMINDER_JOB_MODE = 'send'         // 'log' or 'send'
 const REMINDER_TEST_TENANT_IDS = ['262467ed-7cf3-418b-b46c-6038540f9260'] // full tenant ids that may be sent to in send mode
-const REMINDER_SEND_ALL_TENANTS = false  // true: every tenant is eligible; false: only the list above
+const REMINDER_SEND_ALL_TENANTS = true   // true: every tenant is eligible; false: only the list above
 const MAX_SENDS_PER_TICK = 25
 const TICK_TIME_BUDGET_SECONDS = 270     // no new send is started after this long in one tick
 const LOCK_TTL_SECONDS = 600             // send mode (log mode keeps LOG_LOCK_SECONDS)
@@ -173,7 +173,9 @@ function startReminderJob(options = {}) {
   cron.schedule(SCHEDULE, () => runReminderTick(options), { timezone: 'Asia/Kolkata' })
   started = true
   const mode = options.mode || REMINDER_JOB_MODE
-  logger.info(`${LABELS[mode] || 'Reminder job'} started (every 5 minutes IST${mode === 'log' ? ', sends nothing' : ''})`)
+  const everyone = (options.sendAllTenants ?? REMINDER_SEND_ALL_TENANTS) === true
+  const note = mode === 'log' ? ', sends nothing' : (everyone ? ', send mode on for all clinics' : ', send mode on for the test clinics only')
+  logger.info(`${LABELS[mode] || 'Reminder job'} started (every 5 minutes IST${note})`)
 }
 
 module.exports = {

@@ -315,16 +315,13 @@ async function main() {
   })
 
   // ---- the job ----
-  await run('guard: never all tenants, and at most one test tenant', () => {
-    assert.strictEqual(job.REMINDER_SEND_ALL_TENANTS, false)
-    assert.ok(Array.isArray(job.REMINDER_TEST_TENANT_IDS) && job.REMINDER_TEST_TENANT_IDS.length <= 1)
-  })
-  await run('with the list and flag as set in the code, other clinics are sent nothing', async () => {
+  await run('with the flag as set in the code: all clinics when true, otherwise only the list', async () => {
     const t = tick(two)
     delete t.options.sendAllTenants
     await runTick(t)
-    assert.strictEqual(t.log.sent.length, 0)
-    assert.strictEqual(summary(t), line(2, 0, 0, 0, 0, 0, 0, 0))
+    const expected = job.REMINDER_SEND_ALL_TENANTS ? 2 : 0 // the fake clinics are not in the real list
+    assert.strictEqual(t.log.sent.length, expected)
+    assert.strictEqual(summary(t), line(2, expected, expected, 0, 0, 0, 0, 0))
   })
   await run('log mode never sends, sweeps or pauses', async () => {
     const t = tick(two, { mode: 'log', sendOneReminder: refuse, sweepStaleClaims: refuse, setPause: refuse, isPaused: refuse })

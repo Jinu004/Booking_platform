@@ -6,6 +6,7 @@ const logger = require('../../utils/logger');
 const { maskPhone } = require('../../utils/phone');
 const { formatReminderWhen } = require('./reminder.format');
 
+// No longer scheduled (initializeSchedulers does not call it): the 5-minute reminder job (reminder.job.js) replaced it.
 /**
  * Sends 24 hour appointment reminders
  * Runs every day at 8:00 AM
@@ -121,7 +122,6 @@ function resetDoctorAvailability() {
  * Called from index.js on startup
  */
 function initializeSchedulers() {
-  schedule24HourReminders();
   resetDoctorAvailability();
   logger.info('Notification schedulers initialized');
 }

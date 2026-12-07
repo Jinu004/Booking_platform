@@ -189,9 +189,20 @@ async function main() {
       for (const value of Object.values(FAKE)) assert.ok(!line.includes(value), 'test value in a log line')
     }
   })
-  await run('guard: never all tenants, and at most one test tenant', () => {
-    assert.strictEqual(job.REMINDER_SEND_ALL_TENANTS, false)
-    assert.ok(Array.isArray(job.REMINDER_TEST_TENANT_IDS) && job.REMINDER_TEST_TENANT_IDS.length <= 1)
+  // Guard: the old 08:00 cron and the all-clinics send mode must never be on together (that would remind patients twice)
+  await run('guard: all clinics only when the old 08:00 reminder cron is not registered', () => {
+    const scheduler = fs.readFileSync(require.resolve('../src/modules/notification/notification.scheduler'), 'utf8')
+    // A call on a line of its own; the function definition and commented-out lines do not match
+    const oldCronRegistered = /^[ \t]*schedule24HourReminders\(\)[ \t]*;?[ \t]*\r?$/m.test(scheduler)
+    assert.ok(!(job.REMINDER_SEND_ALL_TENANTS === true && oldCronRegistered), 'old 08:00 cron registered while all clinics are on')
+  })
+  await run('guard: all clinics only in send mode', () => {
+    assert.ok(typeof job.REMINDER_SEND_ALL_TENANTS === 'boolean')
+    assert.ok(!(job.REMINDER_SEND_ALL_TENANTS === true && job.REMINDER_JOB_MODE !== 'send'), 'all clinics on but the mode is not send')
+  })
+  await run('the doctor-availability reset is still scheduled', () => {
+    const scheduler = fs.readFileSync(require.resolve('../src/modules/notification/notification.scheduler'), 'utf8')
+    assert.match(scheduler, /^[ \t]*resetDoctorAvailability\(\)[ \t]*;?[ \t]*\r?$/m)
   })
   await run('log mode called no claim, mark, release, sweep or send function', () => {
     assert.deepStrictEqual(forbidden, [])
