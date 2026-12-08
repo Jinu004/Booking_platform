@@ -29,6 +29,11 @@ function getSlotStepMinutes(durationMinutes) {
   return 5;
 }
 
+// A normal appointment visit of this many minutes or more is offered at start times that follow the visit length from the start of each
+// free window (the session start, or the end of the previous booking), not at clock-grid times: a 20-minute visit ending at 9:20 is
+// followed by 9:20, not 9:30. Shorter visits keep the clock grid (getSlotStepMinutes).
+const ANCHORED_STEP_MIN_VISIT_MINUTES = 20;
+
 // The clinic's booking mode, from the tenant_configs key booking_mode. Anything but 'appointment' (or no value) is 'token'.
 async function getBookingMode(pool, tenantId) {
   const res = await pool.query(`SELECT value FROM tenant_configs WHERE tenant_id = $1 AND key = 'booking_mode'`, [tenantId]);
@@ -319,8 +324,10 @@ async function deleteProcedure(pool, tenantId, procedureId) {
 }
 
 // visitSlots (optional, default false): true for a normal appointment visit of the doctor (appointment mode), whose times follow
-// getSlotStepMinutes. Every other request (procedures, token mode) keeps the fixed 15-minute step.
-async function getAvailableSlots(pool, tenantId, doctorId, date, durationMinutes, visitSlots = false) {
+// getSlotStepMinutes, or, for a visit of ANCHORED_STEP_MIN_VISIT_MINUTES or more, follow the visit length from the start of each free
+// window. Every other request (procedures, token mode) keeps the fixed 15-minute step.
+// now (optional, a Date): the moment used for the "past times today" cut-off; only a test passes it. Omitted, the real clock is used.
+async function getAvailableSlots(pool, tenantId, doctorId, date, durationMinutes, visitSlots = false, now = undefined) {
   const toMinutes = (t) => { const [h, m] = t.toString().split(':').map(Number); return h * 60 + m; };
   const toTimeStr = (mins) => { const h = Math.floor(mins / 60).toString().padStart(2, '0'); const m = (mins % 60).toString().padStart(2, '0'); return `${h}:${m}`; };
 
@@ -363,17 +370,21 @@ async function getAvailableSlots(pool, tenantId, doctorId, date, durationMinutes
     }
     if (sessionEnd > windowStart) freeWindows.push({ start: windowStart, end: sessionEnd });
 
+    // A normal appointment visit of 20 minutes or more: the first time is the window start itself and each next one follows after
+    // one visit length (no clock grid), so no minutes are lost after a booking
+    const anchored = visitSlots && appointmentMode && durationMinutes >= ANCHORED_STEP_MIN_VISIT_MINUTES;
     for (const window of freeWindows) {
-      const snap = Math.ceil(window.start / step) * step;
+      const snap = anchored ? window.start : Math.ceil(window.start / step) * step;
+      const stepBy = anchored ? durationMinutes : step;
       let t = snap;
       while (t + durationMinutes <= window.end) {
         availableSlots.push(toTimeStr(t));
-        t += step;
+        t += stepBy;
       }
     }
   }
   // Filter out past slots if booking is for today
-  const nowIST = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const nowIST = new Date((now || new Date()).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
   const todayStr = `${nowIST.getFullYear()}-${String(nowIST.getMonth()+1).padStart(2,'0')}-${String(nowIST.getDate()).padStart(2,'0')}`;
   if (date === todayStr) {
     const nowMins = nowIST.getHours() * 60 + nowIST.getMinutes();

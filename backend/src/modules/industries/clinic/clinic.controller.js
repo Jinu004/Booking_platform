@@ -124,6 +124,18 @@ async function createDoctorWithLogin(req, res, email) {
   return successResponse(res, { ...doctor, login: { created: true, emailSent: emailSent === true } }, 201);
 }
 
+// The doctor's consultation time (avgConsultationMinutes): when it is given (not undefined, null or an empty string) it must be a whole
+// number from 5 to 120. A number or a plain digit string ("20") is accepted. Returns the 400 message, or null when the value is fine.
+const CONSULTATION_MINUTES_MESSAGE = 'avgConsultationMinutes must be a whole number between 5 and 120';
+function consultationMinutesError(value) {
+  if (value === undefined || value === null || value === '') return null;
+  let minutes = null;
+  if (typeof value === 'number') minutes = value;
+  else if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) minutes = parseInt(value, 10);
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 120) return CONSULTATION_MINUTES_MESSAGE;
+  return null;
+}
+
 /**
  * POST /clinic/doctors
  * Creates new doctor — validates required fields, types, and lengths
@@ -151,6 +163,8 @@ async function createDoctor(req, res, next) {
     if (consultationFee !== undefined && isNaN(Number(consultationFee))) {
       return errorResponse(res, 'consultationFee must be a number', 400);
     }
+    const minutesError = consultationMinutesError(req.body.avgConsultationMinutes);
+    if (minutesError) return errorResponse(res, minutesError, 400);
     // An optional email creates the doctor's login together with the profile (a separate path with its own transaction)
     const emailInput = DoctorLogin.readEmail(req.body.email);
     if (emailInput.given) {
@@ -429,6 +443,8 @@ async function updateDoctor(req, res, next) {
       if (typeof value !== 'string') return errorResponse(res, `${label} must be text`, 400);
       if (value.length > max) return errorResponse(res, `${label} is too long (maximum ${max} characters)`, 400);
     }
+    const minutesError = consultationMinutesError(req.body.avgConsultationMinutes);
+    if (minutesError) return errorResponse(res, minutesError, 400);
 
     // An optional email creates the doctor's login or changes the linked login's email (a separate path with its own transaction)
     const emailInput = DoctorLogin.readEmail(req.body.email);
